@@ -291,3 +291,4 @@ Opened only when Cory says the phones and Walls are on the new address.
 35. The restore drill brings up `db` and `auth` only. This replaces ruling 12's "db only": without `auth` the sign-in tables are incomplete.
 36. The `vault-key` service refuses to start the database when the key file differs from `VAULT_ROOT_KEY`. The backup checks the same thing nightly.
 37. `Read-DeployEnv` refuses a value that still contains `example.com`.
+38. Production runs from its own clone at `E:\nidus-prod`, which stays on `master` and is never used for development. The running containers read tracked files straight from the folder they were started in, so a branch switch there would pull files from under the live app. `deploy.ps1` refuses to deploy a project from any folder other than the one its stack was started in.
