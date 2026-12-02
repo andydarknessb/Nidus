@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $BaseUrl = $BaseUrl.TrimEnd('/')
 $script:Failures = 0
+# Sent on every request, so the gateway and the logs can tell a smoke check from a phone.
+$script:UserAgent = 'nidus-smoke'
 
 function Get-Header {
     # Case-insensitive header lookup; works for both response types.
@@ -21,7 +23,7 @@ function Invoke-Probe {
     # GET (or POST) a path. Returns the status, headers and body, and does not throw on an HTTP error status.
     param([string]$Path, [hashtable]$Headers = @{}, [string]$Method = 'GET')
     try {
-        $r = Invoke-WebRequest -UseBasicParsing -Uri ($BaseUrl + $Path) -Method $Method -Headers $Headers -MaximumRedirection 0 -TimeoutSec 30
+        $r = Invoke-WebRequest -UseBasicParsing -Uri ($BaseUrl + $Path) -Method $Method -Headers $Headers -MaximumRedirection 0 -TimeoutSec 30 -UserAgent $script:UserAgent
         # PowerShell 5.1 returns a byte array for a content type it does not read as text (a manifest, for one).
         $text = if ($r.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content }
         return [pscustomobject]@{ Status = [int]$r.StatusCode; Headers = $r.Headers; Body = $text }
@@ -47,6 +49,7 @@ function Get-Unfollowed {
     $request = [System.Net.HttpWebRequest]::Create($BaseUrl + $Path)
     $request.AllowAutoRedirect = $false
     $request.Timeout = 30000
+    $request.UserAgent = $script:UserAgent
     try {
         $response = $request.GetResponse()
     } catch [System.Net.WebException] {
@@ -63,6 +66,7 @@ function Test-WebSocketOpens {
     param([string]$Path)
     $uri = [Uri](($BaseUrl + $Path) -replace '^http', 'ws')
     $socket = New-Object System.Net.WebSockets.ClientWebSocket
+    $socket.Options.SetRequestHeader('User-Agent', $script:UserAgent)
     $cancel = New-Object System.Threading.CancellationTokenSource -ArgumentList 15000
     try {
         $socket.ConnectAsync($uri, $cancel.Token).GetAwaiter().GetResult()
@@ -125,6 +129,10 @@ Test-Check 'GET /join/abc has Referrer-Policy: no-referrer' {
 Test-Check 'GET /sw.js is 200 with a JavaScript content type' {
     $s = Invoke-Probe -Path '/sw.js'
     $s.Status -eq 200 -and (Get-Header $s.Headers 'Content-Type') -match '(text|application)/(x-)?javascript'
+}
+
+Test-Check 'GET /assets/<a file that does not exist>.js is 404, not the app shell' {
+    (Invoke-Probe -Path '/assets/nidus-smoke-no-such-file.js').Status -eq 404
 }
 
 Test-Check 'GET /auth/v1/health with the apikey header is 200' {

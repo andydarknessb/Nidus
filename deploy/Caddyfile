@@ -7,7 +7,15 @@
 		reverse_proxy api-gw:8000
 	}
 
-	# The built app: every unknown path is index.html (the single-page app), as netlify.toml did.
+	# A missing file under /assets/ is a 404, never the shell: a phone holding an old page would get HTML where it asked
+	# for a script, and a cache could keep it. Case-sensitive, like the API matcher.
+	@assets path_regexp assets ^/assets/
+	handle @assets {
+		root * /srv/site
+		file_server
+	}
+
+	# The built app: every other unknown path is index.html (the single-page app), as netlify.toml did.
 	handle {
 		root * /srv/site
 		# Every response from the site is revalidated, except the hashed files under /assets/.
