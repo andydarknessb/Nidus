@@ -27,6 +27,21 @@ function Write-Step {
     Write-Host "== $Text"
 }
 
+function ConvertTo-WindowsPath {
+    # Docker reports a host folder as a Windows path (E:\...). Its other forms are mapped to the drive letter too.
+    param([string]$Path)
+    $p = $Path.Trim() -replace '/', '\'
+    if ($p -match '^\\(?:run\\desktop\\mnt\\host|host_mnt|mnt)\\([A-Za-z])(\\.*)?$') { $p = $Matches[1] + ':' + [string]$Matches[2] }
+    if ($p -match '^([A-Za-z]):(.*)$') { $p = $Matches[1].ToUpperInvariant() + ':' + $Matches[2] }
+    return $p.TrimEnd('\')
+}
+
+function ConvertTo-ComparablePath {
+    # Drive letter and path, compared case-insensitively.
+    param([string]$Path)
+    return (ConvertTo-WindowsPath $Path).ToLowerInvariant()
+}
+
 function Invoke-Git {
     # A git call whose failure is an answer, not an error: returns the exit code and the output lines.
     param([string[]]$GitArgs)
@@ -77,6 +92,28 @@ if ($publicUrl -notmatch '^https?://[^/]+$') {
 }
 if ($Project -ieq 'nidus-prod' -and $publicUrl -notmatch '^https://') {
     throw 'The key PUBLIC_URL must be https for the project nidus-prod. Nothing was changed.'
+}
+
+Write-Step 'Checking this checkout is the one the stack runs from'
+# A bind mount points at the folder the stack was started from. Deploying from another folder would repoint it, so refuse.
+$siteFolder = [IO.Path]::GetFullPath((Join-Path $volumes 'site'))
+$caddyIds = @(Invoke-Compose -Project $Project -EnvFile $EnvFile ps --all --quiet caddy | Where-Object { $_ })
+if ($caddyIds.Count -eq 0) {
+    Write-Host "The project $Project has no caddy container yet, so there is no mount to compare."
+} else {
+    $inspect = docker inspect $caddyIds[0]
+    if ($LASTEXITCODE -ne 0) { throw "docker inspect could not read the caddy container of $Project. Nothing was changed." }
+    $served = @(($inspect | ConvertFrom-Json)[0].Mounts | Where-Object { $_.Destination -eq '/srv/site' })
+    if ($served.Count -eq 0) { throw "The caddy container of $Project has no mount at /srv/site. Nothing was changed." }
+    $servedSource = [string]$served[0].Source
+    if ((ConvertTo-ComparablePath $servedSource) -ne (ConvertTo-ComparablePath $siteFolder)) {
+        $stackFolder = ConvertTo-WindowsPath $servedSource
+        if ($stackFolder.EndsWith('\deploy\volumes\site', [StringComparison]::OrdinalIgnoreCase)) {
+            $stackFolder = $stackFolder.Substring(0, $stackFolder.Length - '\deploy\volumes\site'.Length)
+        }
+        throw "Production runs from $stackFolder. Deploy from there. Nothing was changed."
+    }
+    Write-Host 'The running stack mounts this checkout.'
 }
 
 Write-Step 'Checking the source being deployed'
