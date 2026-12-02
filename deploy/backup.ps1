@@ -14,7 +14,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# Set here, not as a parameter default: once a parameter is Mandatory, $PSScriptRoot is empty in a default (PowerShell 5.1).
+# Set here, as in restore.ps1: that script has a Mandatory parameter, and with one, $PSScriptRoot is empty in a parameter
+# default (PowerShell 5.1). This script has no Mandatory parameter; the body form is kept so the two match.
 if (-not $EnvFile) { $EnvFile = Join-Path $PSScriptRoot '.env' }
 . (Join-Path $PSScriptRoot 'lib.ps1')
 
@@ -106,13 +107,31 @@ function Invoke-BackupAttempt {
         Move-Item -LiteralPath $part -Destination $final -Force
         $partMade = $false
 
-        # Retention runs only after a good dump. Only dumps with the scheduled name count, and this run's dump is never removed.
-        $dumps = @(Get-ChildItem -LiteralPath $backupDir -File | Where-Object { $_.Name -match '^nidus-\d{8}-\d{4}\.dump$' } | Sort-Object Name -Descending)
-        $old = @($dumps | Select-Object -Skip 14 | Where-Object { $_.Name -ne $name })
-        $old | Remove-Item -Force
-        $kept = $dumps.Count - $old.Count
-        Write-BackupLog "OK $name $size bytes; kept $kept, removed $($old.Count)"
-        Write-Output "Backed up $name ($size bytes). Kept $kept; removed $($old.Count) older."
+        # The dump is in place: the run has succeeded. Retention is not part of the attempt. Only dumps with the scheduled
+        # name count, and this run's dump is never removed. A dump that cannot be removed (locked by another process) is
+        # named in one WARN line and left; it does not fail the run or cause a retry.
+        $kept = 'unknown'
+        $removed = 0
+        try {
+            $dumps = @(Get-ChildItem -LiteralPath $backupDir -File | Where-Object { $_.Name -match '^nidus-\d{8}-\d{4}\.dump$' } | Sort-Object Name -Descending)
+            $left = $dumps.Count
+            foreach ($old in @($dumps | Select-Object -Skip 14 | Where-Object { $_.Name -ne $name })) {
+                try {
+                    Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop
+                    $removed++
+                    $left--
+                } catch {
+                    $reason = Hide ($_.Exception.Message.Replace($backupDir, '<the folder>'))
+                    Write-BackupLog ('WARN could not remove old dump ' + $old.Name + ': ' + $reason)
+                }
+            }
+            $kept = $left
+        } catch {
+            $reason = Hide ($_.Exception.Message.Replace($backupDir, '<the folder>'))
+            Write-BackupLog ('WARN could not list the dumps for retention: ' + $reason)
+        }
+        Write-BackupLog "OK $name $size bytes; kept $kept, removed $removed"
+        Write-Output "Backed up $name ($size bytes). Kept $kept; removed $removed older."
     } catch {
         if ($partMade) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
         throw
