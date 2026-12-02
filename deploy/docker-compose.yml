@@ -462,10 +462,10 @@ services:
         if [ -e "$$f" ]; then
           if [ "$$(cat "$$f")" = "$$VAULT_ROOT_KEY" ]; then
             echo "pgsodium_root.key exists and matches VAULT_ROOT_KEY; left as it is"
-          else
-            echo "pgsodium_root.key exists and does NOT match VAULT_ROOT_KEY; left as it is" >&2
+            exit 0
           fi
-          exit 0
+          echo "The database's Vault key is not the VAULT_ROOT_KEY in the env file. Put the original value back." >&2
+          exit 1
         fi
         umask 0137
         set -C
