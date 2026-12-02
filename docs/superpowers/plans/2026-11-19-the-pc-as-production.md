@@ -249,3 +249,13 @@ Opened only when Cory says the phones and Walls are on the new address.
 5. The hosted project is paused before the phones move, not after, so nobody is notified twice.
 6. Sign-in rate limits are the Auth service's defaults; the compose file exposes no setting for them.
 7. One PR for the build (`owner/v20` into `master`) and one after the cutover, not a PR per task. The build can only be verified whole.
+
+## Rulings after Task 5's review (these override the tasks above where they differ)
+
+8. The Supabase CLI is always run as `pnpm supabase ...`, never bare `supabase`.
+9. `Read-DeployEnv` allows `TUNNEL_TOKEN` and `ANTHROPIC_API_KEY` to be empty. Every other key is required.
+10. No secret is typed on a command line. `migrate-from-hosted.ps1` makes `-SourceUrl` optional and, without it, asks for the connection string with `Read-Host -AsSecureString`. Scripts read the database password from the env file.
+11. Task 3's report also checks that the four named Vault secrets exist (`calendar_sync_url`, `calendar_sync_secret`, `push_notify_url`, `push_notify_secret`) and exits 1 if one is missing.
+12. The restore drill brings up only the `db` service of the second project (`up -d --wait db`), so a restored copy can never sync a calendar or send a notification. `restore.ps1` and Task 4's drill must work with only `db` running.
+13. The tunnel is first started inside the cutover, after the migration report is clean. Before that the new address serves nothing, so nobody can sign in and create an empty Household ahead of the migration.
+14. A backup, the scheduled task and a saved copy of `deploy/.env` come before the hosted project is paused. Hosted and Netlify are deleted only after a restore drill date is written in `docs/production.md`.
