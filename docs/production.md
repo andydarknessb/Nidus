@@ -27,7 +27,7 @@ Every value in `deploy/.env` is a secret. Keep it out of commits, logs and chat,
    cd ..
    ```
    The script must run from the `deploy` folder, because it writes to the `.env` file in the folder you run it from. It prints every key it makes. With `--update-env` it writes the ones this stack reads into `deploy/.env`: `POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `DASHBOARD_PASSWORD`, `SECRET_KEY_BASE`, `VAULT_ENC_KEY`, `REALTIME_DB_ENC_KEY` and `PG_META_CRYPTO_KEY`. The LOGFLARE, S3 and MINIO values it prints have no line in `deploy/.env`, so they are not written. The `.env.old` file is a copy of `deploy/.env` from before the change, so delete it. Run the script once. Running it again rewrites the database password and the keys, and the stack would no longer match its data.
-4. Open `deploy/.env` in a text editor (Notepad is fine) and fill in the values below. Every key in `deploy/.env.example` is listed here. Write each value in full, with no quotes (except the single quotes around `VAPID_KEYS`) and no comment after a value. No value may contain `example.com`, or the scripts refuse to run. `pnpm deploy:prod` also refuses a value written in a form compose would read differently, and names the key; the rules are in the header of `deploy/.env.example`.
+4. Open `deploy/.env` in a text editor (Notepad is fine) and fill in the values below. Every key in `deploy/.env.example` is listed here. Write each value in full, with no quotes (except the single quotes around `VAPID_KEYS`) and no comment after a value. No value may contain `example.com`, or the scripts refuse to run. `pnpm deploy:prod` also refuses a line or value written in a form compose would read differently, such as a key written twice, and names the key; the rules are in the header of `deploy/.env.example`.
 
    | Key | Where the value comes from |
    | --- | --- |
@@ -141,12 +141,12 @@ Production deploys only from `E:\nidus-prod`, on project `nidus-prod`. A linked 
 
 1. Get the latest code: `git pull`.
 2. Check the folder has no changes. The deploy refuses while any tracked file is modified, or while there are untracked files under `src`, `public` or `supabase`. Commit or stash them, or use `-AllowDirty` in step 5.
-3. Run `pnpm deploy:prod`. It prints the branch and commit it is deploying, and warns if the branch is not `master`. It then installs packages from the lock file, builds the app for `PUBLIC_URL`, starts the stack, and checks for pending migrations. It copies the site and the functions, restarts the functions, checks the served app is the new build, and runs the smoke check. It ends with `Deploy finished: every smoke check passed.` and exits 0 only if every check passed.
+3. Run `pnpm deploy:prod`. It prints the branch and commit it is deploying, and warns if the branch is not `master`. It then installs packages from the lock file, builds the app for `PUBLIC_URL`, starts the stack, and loads `deploy/Caddyfile` into Caddy. Then it checks for pending migrations, copies the site and the functions, restarts the functions, checks the served app is the new build, and runs the smoke check. It ends with `Deploy finished: every smoke check passed.` and exits 0 only if every check passed.
 4. When it lists migrations and asks `Push these to production? (y/n)`, answer `y` to push them. Answering `n` stops the deploy and changes nothing.
 5. Switches go on the same line, with no `--`:
    - `pnpm deploy:prod -AllowDirty` deploys with uncommitted changes. Use it only on purpose.
    - `pnpm deploy:prod -SkipMigrations` skips the migration check.
-6. A change to `deploy/Caddyfile` needs no separate step, because the deploy reloads Caddy's settings from that file; a file Caddy cannot load stops the deploy and leaves the previous settings serving.
+6. A change to `deploy/Caddyfile` needs no separate step. Right after the stack is up, and before the migrations, the deploy copies the file into the `caddy` container, checks it with `caddy validate`, and reloads Caddy. A file Caddy cannot load stops the deploy with Caddy's own reason, before anything else has changed, and the previous settings keep serving.
 
 ## 7. Start and stop
 
@@ -177,10 +177,10 @@ Production deploys only from `E:\nidus-prod`, on project `nidus-prod`. A linked 
    A good run prints `Backed up nidus-yyyyMMdd-HHmm.dump (N bytes). Kept N; removed M older.`
 3. What a run leaves behind:
    - A dump in `E:\nidus-backups`, named `nidus-yyyyMMdd-HHmm.dump`. A dump is written under a `.part` name and renamed only after it checks out. A `.part` file left by an interrupted run is removed by the next run. The newest 14 dumps are kept, and older ones are removed after a good dump.
-   - One line in `E:\nidus-backups\backup.log` for each run, starting with the time: `OK nidus-....dump <bytes> bytes; kept N, removed M` or `FAILED <reason>`.
-   - If the backup folder cannot be written, the line goes to `%LOCALAPPDATA%\Nidus\backup.log` instead.
-   - A run refuses, and keeps the older dumps, when the database has no household, when the database container is not running, or when the database's Vault key is not the `VAULT_ROOT_KEY` in `deploy/.env`. The reason is in the log.
-4. The scheduled task runs `backup.ps1` every day at 03:30, with `-Retries 2`. A run that fails, for example because Docker Desktop is not ready, waits 10 minutes and tries again, up to two more times. That is three attempts a night. If all three fail, the log gets a `FAILED` line, and the older backups are kept. The task runs only while you are signed in, which is why section 10 sets automatic sign-in.
+   - The log is `E:\nidus-backups\backup.log`. Each line starts with the time, and there are four kinds: `OK nidus-....dump <bytes> bytes; kept N, removed M` for a good backup; `FAILED <reason>`, one for each failed attempt; `RETRY in 600 s (attempt 2 of 3)`, after a failed attempt when another attempt will run; and `WARN could not remove old dump <name>.dump: <reason>`. A WARN means the new backup is good: only the cleanup of an old dump failed, and the run still counts as a success.
+   - If the env file or the backup folder is the problem, the backup cannot write its log there, so the line goes to `%LOCALAPPDATA%\Nidus\backup.log`.
+   - Some failures stop a run at once, and the older backups are kept: no household yet, a Vault key that is not the `VAULT_ROOT_KEY` in `deploy/.env`, and a dump that is missing a table. The reason is in the log.
+4. The scheduled task runs `backup.ps1` every day at 03:30, with `-Retries 2`. A night gets up to three attempts, ten minutes apart. An attempt is tried again only when waiting can change the result: the database container is not running or not ready yet (for example, Docker Desktop is not ready), or a dump or copy step fails. A bad env file or `BACKUP_DIR` stops the run before any attempt. If the three attempts all fail, the log has a `FAILED` line for each, and the older backups are kept. The task runs only while you are signed in, which is why section 10 sets automatic sign-in.
 5. The restore drill. Do it once after the first backup, and again after any change to the backup or restore scripts. It restores a dump into a second, separate database, so production is not touched.
    1. Make the drill's settings file. It is a copy of `deploy/.env` with the four port keys changed:
       ```
@@ -266,7 +266,7 @@ Last restore drill: not yet run. When it passes, write the date here: __________
 
 ## 12. Rotating a secret
 
-1. A value that a function reads, such as `CALENDAR_STATE_SECRET`, `CALENDAR_SYNC_SECRET`, `PUSH_NOTIFY_SECRET`, `GOOGLE_CALENDAR_CLIENT_SECRET` or `ANTHROPIC_API_KEY`: change it in `deploy/.env`, then run `pnpm deploy:prod`. The functions read these from `deploy/.env` when the stack starts, and the deploy restarts them. Never change `VAPID_KEYS`: a new pair ends every phone's notifications.
+1. A value that a function reads, such as `CALENDAR_STATE_SECRET`, `CALENDAR_SYNC_SECRET`, `PUSH_NOTIFY_SECRET`, `GOOGLE_CALENDAR_CLIENT_SECRET` or `ANTHROPIC_API_KEY`: change it in `deploy/.env`, then run `pnpm deploy:prod`. The functions read these from `deploy/.env` when the stack starts, and the deploy restarts them. Never change `VAPID_KEYS`: a new pair ends every phone's notifications. Run the deploy after any edit to `deploy/.env`, even one that is not a function value: the nightly backup reads the same file, and it stops on a value the deploy would refuse.
 2. `CALENDAR_SYNC_SECRET` and `PUSH_NOTIFY_SECRET` also have a copy in Vault, which the cron jobs send. After step 1, update that copy in a psql session on the database. Open it with:
    ```
    docker compose -p nidus-prod --env-file deploy/.env -f deploy/docker-compose.yml exec db psql -n -U supabase_admin -d postgres
