@@ -146,6 +146,13 @@ services:
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS}
       GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP}
 
+      # Refresh tokens rotate, and an old one may still be used for 10 seconds, so two near-simultaneous refreshes
+      # from one Device do not revoke its session. Same values as supabase/config.toml [auth].
+      GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: "true"
+      GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: 10
+      # Cloudflare sets this header on every request through the tunnel. GoTrue limits per address on its first
+      # value. With no header it applies no per-address limit at all (internal/api/middleware.go, v2.199.0).
+      GOTRUE_RATE_LIMIT_HEADER: Cf-Connecting-Ip
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
@@ -318,7 +325,7 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_NAME: ${POSTGRES_DB}
       DB_AFTER_CONNECT_QUERY: 'SET search_path TO _realtime'
-      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY:-supabaserealtime}
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
 
       # Legacy symmetric HS256 key
       API_JWT_SECRET: ${JWT_SECRET}
@@ -433,11 +440,48 @@ services:
         "/home/deno/functions/main"
       ]
 
+  # Puts the key that encrypts vault.secrets (pgsodium_root.key, in db-config) in place from VAULT_ROOT_KEY, before
+  # db starts. It creates the file only when it does not exist and never overwrites one. Same image as db; no ports.
+  vault-key:
+    image: supabase/postgres:17.6.1.136
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    environment:
+      VAULT_ROOT_KEY: ${VAULT_ROOT_KEY}
+    volumes:
+      - db-config:/etc/postgresql-custom
+    command:
+      - |
+        set -eu
+        f=/etc/postgresql-custom/pgsodium_root.key
+        case "$$VAULT_ROOT_KEY" in
+          *[!0-9a-fA-F]*) echo "VAULT_ROOT_KEY must be 64 hex characters" >&2; exit 1 ;;
+        esac
+        [ "$${#VAULT_ROOT_KEY}" -eq 64 ] || { echo "VAULT_ROOT_KEY must be 64 hex characters" >&2; exit 1; }
+        if [ -e "$$f" ]; then
+          if [ "$$(cat "$$f")" = "$$VAULT_ROOT_KEY" ]; then
+            echo "pgsodium_root.key exists and matches VAULT_ROOT_KEY; left as it is"
+          else
+            echo "pgsodium_root.key exists and does NOT match VAULT_ROOT_KEY; left as it is" >&2
+          fi
+          exit 0
+        fi
+        umask 0137
+        set -C
+        printf "%s" "$$VAULT_ROOT_KEY" > "$$f"
+        chown postgres:postgres "$$f"
+        chmod 0640 "$$f"
+        echo "pgsodium_root.key written from VAULT_ROOT_KEY"
   # Comment out everything below this point if you are using an external Postgres database
   db:
     # To upgrade an existing Postgres 15 database in place, see utils/upgrade-pg17.sh.
     image: supabase/postgres:17.6.1.136
     restart: unless-stopped
+    # The vault root key must be in place before the first start (see vault-key).
+    depends_on:
+      vault-key:
+        condition: service_completed_successfully
     volumes:
       - ./volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:Z
       # Must be superuser to create event trigger
@@ -543,7 +587,7 @@ services:
 
   # The one public address (spec 0021): the built site, and the API passed to the gateway. Caddyfile is beside this file.
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9
     restart: unless-stopped
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
