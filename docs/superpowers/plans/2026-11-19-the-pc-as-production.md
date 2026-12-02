@@ -267,3 +267,27 @@ Opened only when Cory says the phones and Walls are on the new address.
 17. The smoke check: `/auth/v1/health` is asked with the `apikey` header (the gateway requires it on `/auth/v1/`); the REST check is `GET /rest/v1/` with the `apikey` header (anon may not read `households`); and one more check, `GET /auth/v1/authorize?provider=google` with no `apikey` header and redirects not followed answers 302 or 303 with a `Location` on `accounts.google.com`, because a browser starting Google sign-in sends no header.
 18. `deploy.ps1` takes `-Project` and `-EnvFile` like the other scripts, and reads every port from the env file.
 19. `API_EXTERNAL_URL` is `<PUBLIC_URL>/auth/v1`, as upstream defines it. The gateway service is `api-gw`; `GATEWAY_INTERNAL_URL` is `http://api-gw:8000`.
+
+## Rulings after Task 1's review (these override everything above where they differ)
+
+20. The Vault root key comes from `deploy/.env` (`VAULT_ROOT_KEY`, 64 hex characters), written into the database's config volume by a one-shot service before the database first starts, and never overwritten. One saved copy of `deploy/.env` is then enough to read every backup's calendar secrets. `VAULT_ENC_KEY` is the pooler's own key and has nothing to do with Vault.
+21. `Invoke-Compose` has no param block: it takes `-Project` and `-EnvFile` out of its arguments and passes every other argument to docker compose untouched. Its error names only the subcommand. No password or URL is ever an argument to it; they travel through the container's environment.
+22. Production sign-up surface: Google and anonymous only. Phone sign-up, phone autoconfirm and email sign-up are off.
+23. Auth refresh tokens rotate with a 10 second reuse interval, as `supabase/config.toml` has. Auth rate limits are per caller address, read from Cloudflare's `Cf-Connecting-Ip` header. This replaces ruling 6.
+24. Caddy matches the five API prefixes case-sensitively, and sends `Cache-Control: no-cache` on everything it serves from the site folder except `/assets/`.
+25. The smoke check's REST check is `GET /rest/v1/households?select=id` with the anon key, passing on a JSON answer from PostgREST (200, or 401/403 with a `code`). This replaces that part of ruling 17. The WebSocket check uses `ClientWebSocket` so it works over https.
+26. `deploy.ps1` mirrors `dist/` into `deploy/volumes/site` in place (`robocopy /MIR`), with no folder rename and no Caddy restart.
+
+## Rulings after the reviews of Tasks 2, 3 and 4 (these override everything above where they differ)
+
+27. `push_deliveries` is not copied either. A delivery is keyed on its subscription's id, and every phone gets a new subscription on the new address, so a copied delivery prevents nothing.
+28. The hosted project stays live until it is paused. A difference in `synced_events` between the copy and the report is a note, not a mismatch: calendar sync wrote on the old side and syncs again on the PC. Every other table is compared strictly. `migrate-from-hosted.ps1 -ReportOnly` runs the report again on a loaded database.
+29. The migration starts with a source preflight (readable tables, at least one Household, every calendar secret decrypts, TLS) before anything is written. A source URL without `sslmode` means `require`.
+30. The Vault check compares values (one hash over all calendar secrets, source against target), never mere existence.
+31. Pending migrations are found by `Get-PendingMigrations` in `deploy/lib.ps1`, which compares `supabase/migrations/*.sql` with `supabase_migrations.schema_migrations` through `psql` in the `db` container. Only `deploy.ps1` uses the Supabase CLI, for the push itself.
+32. Production deploys only from the main checkout, with project `nidus-prod` and `deploy/.env`. A linked worktree may never deploy to `nidus-prod`. Every project started from one checkout shares that checkout's site and functions folders.
+33. The site is copied assets first, then the page. A missing file under `/assets/` answers 404. Functions are mirrored without deleting first.
+34. A backup of a database with no Household fails and rotates nothing. A dump is written under a temporary name and renamed once verified. A restore that would skip a table stops before loading. `restore.ps1 -Drill` switches the restored cron jobs off.
+35. The restore drill brings up `db` and `auth` only. This replaces ruling 12's "db only": without `auth` the sign-in tables are incomplete.
+36. The `vault-key` service refuses to start the database when the key file differs from `VAULT_ROOT_KEY`. The backup checks the same thing nightly.
+37. `Read-DeployEnv` refuses a value that still contains `example.com`.
