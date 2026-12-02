@@ -1,6 +1,6 @@
 # 0021: The PC as production
 
-Status: draft, awaiting approval. Decided with Cory on 2026-11-19.
+Status: approved 2026-11-19.
 
 ## Intent
 
