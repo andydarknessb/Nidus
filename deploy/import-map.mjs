@@ -1,8 +1,8 @@
-// Merges the four functions' deno.json import maps into the one map the runner reads (spec 0021, ruling 2).
-// Run as a script: node deploy/import-map.mjs <functionsDir> <outFile>
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+// Merges the functions' deno.json import maps into the one map the runner reads (spec 0021, ruling 2).
+// Run as a script: node deploy/import-map.mjs <functionsDir> <outFile>. The output is exactly the merged map.
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export function mergeImportMaps(maps) {
   const merged = {};
@@ -23,23 +23,25 @@ export function readFunctionMaps(dir) {
     .map((entry) => JSON.parse(readFileSync(join(dir, entry.name, 'deno.json'), 'utf8')).imports ?? {});
 }
 
-// shortcut: names left in the output file by an earlier run stay until the file is deleted; a name a function
-// declares always takes the function's value, so a version bump never trips the two-ways refusal.
-function keptImports(outFile, declared) {
-  if (!existsSync(outFile)) return {};
-  const { imports = {} } = JSON.parse(readFileSync(outFile, 'utf8'));
-  return Object.fromEntries(Object.entries(imports).filter(([name]) => !Object.hasOwn(declared, name)));
+// Real paths, so the script runs the same when the repo or node_modules is reached through a junction.
+function isScriptRun() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isScriptRun()) {
   const [functionsDir, outFile] = process.argv.slice(2);
   if (!functionsDir || !outFile) {
     console.error('usage: node deploy/import-map.mjs <functionsDir> <outFile>');
     process.exit(2);
   }
   try {
-    const declared = mergeImportMaps(readFunctionMaps(resolve(functionsDir)));
-    const imports = Object.fromEntries(Object.entries({ ...keptImports(resolve(outFile), declared), ...declared }).sort());
+    const merged = mergeImportMaps(readFunctionMaps(resolve(functionsDir)));
+    const imports = Object.fromEntries(Object.keys(merged).sort().map((name) => [name, merged[name]]));
     writeFileSync(resolve(outFile), JSON.stringify({ imports }, null, 2) + '\n');
     console.log(`wrote ${Object.keys(imports).length} import names to ${outFile}`);
   } catch (error) {
