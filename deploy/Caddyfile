@@ -2,7 +2,8 @@
 :80 {
 	# The API goes to the Supabase gateway, Envoy, whose compose service is api-gw. Matched case-sensitively: Envoy's
 	# routes are case-sensitive and its catch-all is Studio, so /Auth/v1/x must not reach it. Studio is never routed here.
-	@api path_regexp api ^/(auth|rest|realtime|functions|graphql)/v1/
+	# /graphql is not routed: the app never calls it, and through this address it did not work. It is the app shell.
+	@api path_regexp api ^/(auth|rest|realtime|functions)/v1/
 	handle @api {
 		reverse_proxy api-gw:8000
 	}

@@ -13,31 +13,59 @@ function Resolve-DeployPath {
     return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 }
 
-function Get-DeployFileKeys {
-    # Names of the uncommented KEY= lines in a .env file, with their values. Values are never printed.
+function Get-DeployRawValues {
+    # Each uncommented KEY= line of a .env file, with the text after the = exactly as written. Values are never printed.
     param([string]$Path)
     $result = @{}
     foreach ($line in [System.IO.File]::ReadAllLines((Resolve-DeployPath $Path))) {
-        if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') {
-            $value = $Matches[2]
-            # One pair of matching surrounding quotes is stripped, so a quoted value reads as its content.
-            if ($value.Length -ge 2 -and (($value[0] -eq '"' -and $value[-1] -eq '"') -or ($value[0] -eq "'" -and $value[-1] -eq "'"))) {
-                $value = $value.Substring(1, $value.Length - 2)
-            }
-            $result[$Matches[1]] = $value
-        }
+        if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') { $result[$Matches[1]] = $Matches[2] }
     }
     return $result
 }
 
+function Get-DeployFileKeys {
+    # The keys of Get-DeployRawValues, with one pair of matching surrounding quotes stripped: what the scripts read.
+    param([string]$Path)
+    $result = @{}
+    foreach ($entry in (Get-DeployRawValues -Path $Path).GetEnumerator()) {
+        $value = [string]$entry.Value
+        if ($value.Length -ge 2 -and (($value[0] -eq '"' -and $value[-1] -eq '"') -or ($value[0] -eq "'" -and $value[-1] -eq "'"))) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        $result[$entry.Key] = $value
+    }
+    return $result
+}
+
+function Get-DeployValueProblem {
+    # Why docker compose would read this raw value differently from the scripts, or nothing. Compose trims spaces and
+    # tabs at the ends, cuts an unquoted value at a " #", expands $ outside single quotes, and reads escapes inside
+    # double quotes (checked against real containers). A value that needs any of that is refused, not imitated.
+    param([string]$Raw)
+    if ($Raw -match '^[ \t]|[ \t]$') { return 'starts or ends with a space or tab' }
+    $single = $Raw.Length -ge 2 -and $Raw[0] -eq "'" -and $Raw[-1] -eq "'"
+    $double = $Raw.Length -ge 2 -and $Raw[0] -eq '"' -and $Raw[-1] -eq '"'
+    $inner = if ($Raw.Length -ge 2) { $Raw.Substring(1, $Raw.Length - 2) } else { '' }
+    if (-not $single) {
+        if ($Raw.Contains('$')) { return 'has a $ outside single quotes' }
+        if ($Raw -match '[ \t]#') { return 'has a # after a space or tab outside quotes' }
+    }
+    if ($double -and $inner -match '[\\"]') { return 'has a backslash or a double quote inside double quotes' }
+    if ($single -and $inner.Contains("'")) { return 'has a single quote inside single quotes' }
+    if (-not $single -and -not $double -and $Raw -match '^["'']') { return 'starts with a quote it does not end with' }
+    return $null
+}
+
 function Read-DeployEnv {
     # Returns deploy/.env as a hashtable. Throws, naming the keys (never their values), when a key
-    # listed in .env.example is missing, or is empty and not one of the optional keys.
+    # listed in .env.example is missing, or is empty and not one of the optional keys, or when a value would be read
+    # differently by docker compose than by these scripts.
     param([string]$Path = (Join-Path $script:DeployDir '.env'))
     $Path = Resolve-DeployPath $Path
     if (-not (Test-Path -LiteralPath $Path)) { throw "No $Path. Copy deploy/.env.example to deploy/.env and fill it in." }
     $example = Get-DeployFileKeys -Path (Join-Path $script:DeployDir '.env.example')
     $values = Get-DeployFileKeys -Path $Path
+    $raw = Get-DeployRawValues -Path $Path
     $problems = @()
     foreach ($key in $example.Keys) {
         if (-not $values.ContainsKey($key)) { $problems += "$key (missing)"; continue }
@@ -49,8 +77,13 @@ function Read-DeployEnv {
     foreach ($key in $values.Keys) {
         if ($values[$key] -match 'example\.com') { $problems += "$key (still the example.com placeholder)" }
     }
+    # Compose reads some values differently from these scripts. Each such value is refused, and only this file is checked.
+    foreach ($key in $raw.Keys) {
+        $reason = Get-DeployValueProblem -Raw $raw[$key]
+        if ($reason) { $problems += "$key ($reason)" }
+    }
     if ($problems.Count -gt 0) {
-        throw ('deploy/.env is incomplete: ' + (($problems | Sort-Object) -join ', '))
+        throw ('deploy/.env is incomplete/unsafe: ' + (($problems | Sort-Object) -join ', '))
     }
     return $values
 }
