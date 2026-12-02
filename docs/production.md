@@ -146,7 +146,7 @@ Production deploys only from `E:\nidus-prod`, on project `nidus-prod`. A linked 
 5. Switches go on the same line, with no `--`:
    - `pnpm deploy:prod -AllowDirty` deploys with uncommitted changes. Use it only on purpose.
    - `pnpm deploy:prod -SkipMigrations` skips the migration check.
-6. After a change to `deploy/Caddyfile`, run `docker compose -p nidus-prod --env-file deploy/.env -f deploy/docker-compose.yml restart caddy`. Caddy reads that file only when it starts.
+6. A change to `deploy/Caddyfile` needs no separate step, because the deploy reloads Caddy's settings from that file; a file Caddy cannot load stops the deploy and leaves the previous settings serving.
 
 ## 7. Start and stop
 

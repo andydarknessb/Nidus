@@ -237,6 +237,33 @@ Move-Item -LiteralPath $mapTemp -Destination (Join-Path $functionsTarget 'deno.j
 Write-Step 'Restarting the functions so they load the new copies'
 Invoke-Compose -Project $Project -EnvFile $EnvFile restart functions
 
+Write-Step 'Loading deploy/Caddyfile into the running caddy'
+# Caddy reads its file only when it starts or reloads. The container sees the file on disk through a bind mount, so a
+# reload is enough. If the container still sees different bytes after three reads, it is restarted instead.
+$caddyfile = Join-Path $PSScriptRoot 'Caddyfile'
+$diskText = ([IO.File]::ReadAllText($caddyfile) -replace "`r", '').TrimEnd()
+$seen = $false
+for ($attempt = 1; $attempt -le 3 -and -not $seen; $attempt++) {
+    try {
+        $lines = @(Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T caddy cat /etc/caddy/Caddyfile)
+        $seen = ((($lines -join "`n") -replace "`r", '').TrimEnd() -ceq $diskText)
+    } catch {
+        $seen = $false
+    }
+    if (-not $seen -and $attempt -lt 3) { Start-Sleep -Seconds 1 }
+}
+if ($seen) {
+    try {
+        Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile | Out-Null
+    } catch {
+        throw 'Caddy could not load deploy/Caddyfile: the reload failed, so the previous settings are still serving. The site and functions are already new. Fix deploy/Caddyfile and run the deploy again. Nothing else was restarted.'
+    }
+    Write-Host 'Caddy reloaded deploy/Caddyfile.'
+} else {
+    Write-Host 'The caddy container still sees a Caddyfile that differs from disk after three reads, so caddy is restarted.'
+    Invoke-Compose -Project $Project -EnvFile $EnvFile restart caddy
+}
+
 Write-Step 'Waiting for the functions to answer (up to 60 seconds)'
 $base = "http://127.0.0.1:$($values['APP_PORT'])"
 $deadline = (Get-Date).AddSeconds(60)
