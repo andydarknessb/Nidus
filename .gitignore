@@ -20,3 +20,5 @@ graphify-out/
 deploy/volumes/site/
 deploy/volumes/functions/*
 !deploy/volumes/functions/main/
+# Studio saves SQL snippets here. A pasted secret must not land in git. Nothing under it is tracked (git keeps no empty folder).
+deploy/volumes/snippets/

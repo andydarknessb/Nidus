@@ -352,7 +352,9 @@ Deno.serve({ onError }, async (req: Request) => {
     }
   }
 
-  if (!service_name || service_name === 'main') {
+  // A name starting with _ or . is not a function (the shared folder, hidden folders), and main is this router itself.
+  // Refused here, before any worker is created: a worker for _shared booted and answered 503.
+  if (!service_name || service_name === 'main' || service_name.startsWith('_') || service_name.startsWith('.')) {
     return logResponse(
       getFunctionErrorResponse({
         code: RequestErrors.NotFound,

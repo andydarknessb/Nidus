@@ -156,6 +156,7 @@ if ($LASTEXITCODE -ne 0) {
     throw 'The functions could not be merged into one import map. Nothing was changed.'
 }
 
+try {
 Write-Step "Building the app for $publicUrl"
 $env:VITE_SUPABASE_URL = $publicUrl
 $env:VITE_SUPABASE_ANON_KEY = $values['ANON_KEY']
@@ -228,6 +229,10 @@ if ($LASTEXITCODE -ge 8) {
 # A per-function deno.json copied by an earlier run would shadow the merged map. /XF keeps it from the purge, so remove it here.
 Get-ChildItem -LiteralPath $functionsTarget -Recurse -File -Filter 'deno.json' | Remove-Item -Force
 Move-Item -LiteralPath $mapTemp -Destination (Join-Path $functionsTarget 'deno.jsonc') -Force
+} finally {
+    # The move takes the temp map away; a failure before it leaves the temp map, and this removes it.
+    Remove-Item -LiteralPath $mapTemp -Force -ErrorAction SilentlyContinue
+}
 
 Write-Step 'Restarting the functions so they load the new copies'
 Invoke-Compose -Project $Project -EnvFile $EnvFile restart functions
