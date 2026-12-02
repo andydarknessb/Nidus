@@ -45,6 +45,10 @@ function Read-DeployEnv {
             $problems += "$key (empty)"
         }
     }
+    # The example.com values from .env.example are placeholders: a half-filled file must not deploy.
+    foreach ($key in $values.Keys) {
+        if ($values[$key] -match 'example\.com') { $problems += "$key (still the example.com placeholder)" }
+    }
     if ($problems.Count -gt 0) {
         throw ('deploy/.env is incomplete: ' + (($problems | Sort-Object) -join ', '))
     }
@@ -77,4 +81,22 @@ function Invoke-Compose {
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose $subcommand failed with exit code $LASTEXITCODE"
     }
+}
+
+function Get-PendingMigrations {
+    # Version prefixes (the part of each file name before its first underscore) of supabase/migrations/*.sql that the
+    # target has not applied. Reads the database through docker compose, so no password is on a command line. A
+    # database with no migration history table has every file pending. Returns nothing when none is pending.
+    param(
+        [string]$Project = 'nidus-prod',
+        [string]$EnvFile = (Join-Path $script:DeployDir '.env')
+    )
+    $migrations = Join-Path (Split-Path -Parent $script:DeployDir) 'supabase\migrations'
+    $all = @(Get-ChildItem -LiteralPath $migrations -Filter '*.sql' -File | ForEach-Object { $_.Name.Split('_')[0] })
+    $applied = @()
+    $historyExists = (Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T db psql -U supabase_admin -X -At -c "select to_regclass('supabase_migrations.schema_migrations') is not null" postgres | Out-String).Trim()
+    if ($historyExists -eq 't') {
+        $applied = @(Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T db psql -U supabase_admin -X -At -c 'select version from supabase_migrations.schema_migrations' postgres | ForEach-Object { $_.Trim() })
+    }
+    $all | Where-Object { $applied -notcontains $_ } | Sort-Object
 }
