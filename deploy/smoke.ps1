@@ -18,10 +18,10 @@ function Get-Header {
 }
 
 function Invoke-Probe {
-    # GET a path. Returns the status, headers and body, and does not throw on an HTTP error status.
-    param([string]$Path, [hashtable]$Headers = @{})
+    # GET (or POST) a path. Returns the status, headers and body, and does not throw on an HTTP error status.
+    param([string]$Path, [hashtable]$Headers = @{}, [string]$Method = 'GET')
     try {
-        $r = Invoke-WebRequest -UseBasicParsing -Uri ($BaseUrl + $Path) -Headers $Headers -MaximumRedirection 0 -TimeoutSec 30
+        $r = Invoke-WebRequest -UseBasicParsing -Uri ($BaseUrl + $Path) -Method $Method -Headers $Headers -MaximumRedirection 0 -TimeoutSec 30
         # PowerShell 5.1 returns a byte array for a content type it does not read as text (a manifest, for one).
         $text = if ($r.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content }
         return [pscustomobject]@{ Status = [int]$r.StatusCode; Headers = $r.Headers; Body = $text }
@@ -163,9 +163,11 @@ Test-Check 'GET /functions/v1/push-notify/key with no apikey is 200' {
     (Invoke-Probe -Path '/functions/v1/push-notify/key').Status -eq 200
 }
 
-Test-Check 'GET /functions/v1/calendar-sync with no headers is the function refusal (401 or 403)' {
-    $c = (Invoke-Probe -Path '/functions/v1/calendar-sync').Status
-    $c -eq 401 -or $c -eq 403
+# A POST with no secret does no work. The function answers 401 with its own {"error":"not allowed"}; a gateway or
+# runner refusal has a different body, so the body is part of the check.
+Test-Check 'POST /functions/v1/calendar-sync with no headers is the function refusal (401 "not allowed")' {
+    $c = Invoke-Probe -Path '/functions/v1/calendar-sync' -Method 'POST'
+    $c.Status -eq 401 -and $c.Body -match '"error"\s*:\s*"not allowed"'
 }
 
 Test-Check 'WebSocket /realtime/v1/websocket opens' {
