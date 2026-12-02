@@ -267,3 +267,13 @@ Opened only when Cory says the phones and Walls are on the new address.
 17. The smoke check: `/auth/v1/health` is asked with the `apikey` header (the gateway requires it on `/auth/v1/`); the REST check is `GET /rest/v1/` with the `apikey` header (anon may not read `households`); and one more check, `GET /auth/v1/authorize?provider=google` with no `apikey` header and redirects not followed answers 302 or 303 with a `Location` on `accounts.google.com`, because a browser starting Google sign-in sends no header.
 18. `deploy.ps1` takes `-Project` and `-EnvFile` like the other scripts, and reads every port from the env file.
 19. `API_EXTERNAL_URL` is `<PUBLIC_URL>/auth/v1`, as upstream defines it. The gateway service is `api-gw`; `GATEWAY_INTERNAL_URL` is `http://api-gw:8000`.
+
+## Rulings after Task 1's review (these override everything above where they differ)
+
+20. The Vault root key comes from `deploy/.env` (`VAULT_ROOT_KEY`, 64 hex characters), written into the database's config volume by a one-shot service before the database first starts, and never overwritten. One saved copy of `deploy/.env` is then enough to read every backup's calendar secrets. `VAULT_ENC_KEY` is the pooler's own key and has nothing to do with Vault.
+21. `Invoke-Compose` has no param block: it takes `-Project` and `-EnvFile` out of its arguments and passes every other argument to docker compose untouched. Its error names only the subcommand. No password or URL is ever an argument to it; they travel through the container's environment.
+22. Production sign-up surface: Google and anonymous only. Phone sign-up, phone autoconfirm and email sign-up are off.
+23. Auth refresh tokens rotate with a 10 second reuse interval, as `supabase/config.toml` has. Auth rate limits are per caller address, read from Cloudflare's `Cf-Connecting-Ip` header. This replaces ruling 6.
+24. Caddy matches the five API prefixes case-sensitively, and sends `Cache-Control: no-cache` on everything it serves from the site folder except `/assets/`.
+25. The smoke check's REST check is `GET /rest/v1/households?select=id` with the anon key, passing on a JSON answer from PostgREST (200, or 401/403 with a `code`). This replaces that part of ruling 17. The WebSocket check uses `ClientWebSocket` so it works over https.
+26. `deploy.ps1` mirrors `dist/` into `deploy/volumes/site` in place (`robocopy /MIR`), with no folder rename and no Caddy restart.
