@@ -27,7 +27,7 @@ Every value in `deploy/.env` is a secret. Keep it out of commits, logs and chat,
    cd ..
    ```
    The script must run from the `deploy` folder, because it writes to the `.env` file in the folder you run it from. It prints every key it makes. With `--update-env` it writes the ones this stack reads into `deploy/.env`: `POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `DASHBOARD_PASSWORD`, `SECRET_KEY_BASE`, `VAULT_ENC_KEY`, `REALTIME_DB_ENC_KEY` and `PG_META_CRYPTO_KEY`. The LOGFLARE, S3 and MINIO values it prints have no line in `deploy/.env`, so they are not written. The `.env.old` file is a copy of `deploy/.env` from before the change, so delete it. Run the script once. Running it again rewrites the database password and the keys, and the stack would no longer match its data.
-4. Open `deploy/.env` in a text editor (Notepad is fine) and fill in the values below. Every key in `deploy/.env.example` is listed here. Write each value in full, with no quotes (except the single quotes around `VAPID_KEYS`) and no comment after a value. No value may contain `example.com`, or the scripts refuse to run.
+4. Open `deploy/.env` in a text editor (Notepad is fine) and fill in the values below. Every key in `deploy/.env.example` is listed here. Write each value in full, with no quotes (except the single quotes around `VAPID_KEYS`) and no comment after a value. No value may contain `example.com`, or the scripts refuse to run. `pnpm deploy:prod` also refuses a value written in a form compose would read differently, and names the key; the rules are in the header of `deploy/.env.example`.
 
    | Key | Where the value comes from |
    | --- | --- |
@@ -58,7 +58,7 @@ Every value in `deploy/.env` is a secret. Keep it out of commits, logs and chat,
 2. In Cloudflare Zero Trust, open Networks, then Tunnels, and create a tunnel of the Cloudflared type.
 3. Copy the token shown under "Install and run a connector". Cloudflare shows it once, when the tunnel is created, so copy it before you leave that page. Put it in `TUNNEL_TOKEN` in `deploy/.env`.
 4. Add a public hostname with these fields: Subdomain `nidus`, Domain `<domain>`, Type `HTTP`, URL `caddy:80`. Save.
-5. Do not start the tunnel yet. Step 5 of section 4 starts it, after the data has moved.
+5. Do not start the tunnel yet. Step 5 of section 4 starts it, after the data has moved. Set `TUNNEL_TOKEN` (step 3) before the tunnel starts: with it empty, `cloudflared` restarts in a loop.
 
 ## 3. The Google addresses (Cory's Google account)
 
@@ -85,7 +85,7 @@ Nobody signs in at the new address before step 2 has finished. A sign-in creates
    Read the output in this order:
    - `Step 1: checking the source. Nothing is written to this PC.` The script prints a table of row counts, then `Preflight passed: ... Nothing has been written.` If it says `Refused: ... calendar secrets do not decrypt on the source`, connect that calendar again on the old address in Settings, then run step 2 again. If it says the source has no household, stop and check the connection string.
    - `Step 2` checks that this PC's database is empty and that every migration is applied. A refusal there changes nothing.
-   - `Step 3` and `Step 4` copy the rows, the calendar secrets and the four named cron secrets in one transaction. The script creates the named secrets itself; you do not write them by hand. Step 4 prints `Copy taken at <time> UTC`. Write that time down.
+   - `Step 3` compares the columns of `auth.users` and `auth.identities`, and copies nothing. `Step 4` copies the rows, the calendar secrets and the four named cron secrets in one transaction. The script creates the named secrets itself; you do not write them by hand. Step 4 prints `Copy taken at <time> UTC`. Write that time down.
    - `Step 5: the report` prints a table with the columns Table, Source, ThisPc, Checksum and Result. `match` is good. `left out on purpose` is expected for `push_subscriptions` and `push_deliveries`. `NOTE` on `synced_events` is fine: calendar sync wrote on the old side after the copy, and syncs again here. `MISMATCH` is a failure.
    - The report then prints `Calendar secrets: match`, four lines `Named secret ...: present, matches deploy/.env`, and the last line `Every count and value matches. The data is on this PC.` The script exits 0 then. Any line starting `The report does not match:` means it exits 1.
 
@@ -180,7 +180,7 @@ Production deploys only from `E:\nidus-prod`, on project `nidus-prod`. A linked 
    - One line in `E:\nidus-backups\backup.log` for each run, starting with the time: `OK nidus-....dump <bytes> bytes; kept N, removed M` or `FAILED <reason>`.
    - If the backup folder cannot be written, the line goes to `%LOCALAPPDATA%\Nidus\backup.log` instead.
    - A run refuses, and keeps the older dumps, when the database has no household, when the database container is not running, or when the database's Vault key is not the `VAULT_ROOT_KEY` in `deploy/.env`. The reason is in the log.
-4. The scheduled task runs every day at 03:30. If a run fails, Windows tries again 10 minutes later, up to three more times. The task runs only while you are signed in, which is why section 10 sets automatic sign-in.
+4. The scheduled task runs `backup.ps1` every day at 03:30, with `-Retries 2`. A run that fails, for example because Docker Desktop is not ready, waits 10 minutes and tries again, up to two more times. That is three attempts a night. If all three fail, the log gets a `FAILED` line, and the older backups are kept. The task runs only while you are signed in, which is why section 10 sets automatic sign-in.
 5. The restore drill. Do it once after the first backup, and again after any change to the backup or restore scripts. It restores a dump into a second, separate database, so production is not touched.
    1. Make the drill's settings file. It is a copy of `deploy/.env` with the four port keys changed:
       ```
@@ -208,7 +208,7 @@ Production deploys only from `E:\nidus-prod`, on project `nidus-prod`. A linked 
       - `Named Vault secrets that decrypt: 4 of 4`.
       - `pg_cron jobs active: 0`.
       - The command exits with no `warning:` line and no error.
-      Compare the row counts with production's: in Studio (section 11), run `select count(*) from public.<table>;` for each table the restore printed. The numbers should match.
+      Compare the row counts with production's: in a psql session on production (the command is in section 12, step 2), run `select count(*) from public.<table>;` for each table the restore printed. The numbers should match.
    6. Tear down the drill only:
       ```
       docker compose -p nidus-drill --env-file deploy/.env.drill -f deploy/docker-compose.yml down -v
@@ -267,11 +267,15 @@ Last restore drill: not yet run. When it passes, write the date here: __________
 ## 12. Rotating a secret
 
 1. A value that a function reads, such as `CALENDAR_STATE_SECRET`, `CALENDAR_SYNC_SECRET`, `PUSH_NOTIFY_SECRET`, `GOOGLE_CALENDAR_CLIENT_SECRET` or `ANTHROPIC_API_KEY`: change it in `deploy/.env`, then run `pnpm deploy:prod`. The functions read these from `deploy/.env` when the stack starts, and the deploy restarts them. Never change `VAPID_KEYS`: a new pair ends every phone's notifications.
-2. `CALENDAR_SYNC_SECRET` and `PUSH_NOTIFY_SECRET` also have a copy in Vault, which the cron jobs send. After step 1, update that copy in Studio's SQL editor (section 11). Find its id:
+2. `CALENDAR_SYNC_SECRET` and `PUSH_NOTIFY_SECRET` also have a copy in Vault, which the cron jobs send. After step 1, update that copy in a psql session on the database. Open it with:
+   ```
+   docker compose -p nidus-prod --env-file deploy/.env -f deploy/docker-compose.yml exec db psql -n -U supabase_admin -d postgres
+   ```
+   The `-n` flag turns off line editing and the command history. Type the statements below at the `postgres=#` prompt, and type `\q` to leave. Find the id first:
    ```
    select id from vault.secrets where name = 'calendar_sync_secret';
    ```
-   Then update it, with the id it returned and the new value from `deploy/.env`:
+   Then, with the id it returned, and with the new value from `deploy/.env` typed in place of `<the new value>`:
    ```
    select vault.update_secret('<id>', '<the new value>', 'calendar_sync_secret', 'The shared secret the calendar sync cron job sends.');
    ```

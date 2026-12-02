@@ -292,3 +292,15 @@ Opened only when Cory says the phones and Walls are on the new address.
 36. The `vault-key` service refuses to start the database when the key file differs from `VAULT_ROOT_KEY`. The backup checks the same thing nightly.
 37. `Read-DeployEnv` refuses a value that still contains `example.com`.
 38. Production runs from its own clone at `E:\nidus-prod`, which stays on `master` and is never used for development. The running containers read tracked files straight from the folder they were started in, so a branch switch there would pull files from under the live app. `deploy.ps1` refuses to deploy a project from any folder other than the one its stack was started in.
+
+## Rulings after the QA round on Task 5 (these override everything above where they differ)
+
+39. `restore.ps1` sets its default `-EnvFile` after the param block. In PowerShell 5.1 a default that used `$PSScriptRoot` beside a mandatory parameter came out empty. `restore.ps1 -File <dump>` with no `-EnvFile` now works.
+40. `Read-DeployEnv` refuses a value that compose would read differently: a space or tab at either end; a `$`, or a `#` after a space, unless the value is in single quotes; a backslash or an inner double quote inside double quotes; unbalanced quotes. QA put `X # rotated` in the env file, the migration stored that whole string in Vault, and pg_cron got 401 on every run.
+41. `backup.ps1` retries a failed run itself (`-Retries 2`, ten minutes apart), passed by the scheduled task. Task Scheduler's restart setting never re-ran a failed run.
+42. A bad `BACKUP_DIR` is named in the error.
+43. `deploy/volumes/snippets/` is git-ignored. Rotating a secret goes through `psql`, not Studio's SQL editor, because Studio saves its snippets to disk inside the repo.
+44. Caddy sends four prefixes to the gateway: `/auth/v1/`, `/rest/v1/`, `/realtime/v1/` and `/functions/v1/`. `/graphql/v1/` is not routed, because the app never calls it. This replaces the five prefixes of ruling 24.
+45. The functions router answers 404, before it boots a worker, for a name that starts with `_` or `.`, or that is `main`.
+46. `deploy.ps1` removes its temporary import map when it fails.
+47. Accepted as they are: raw PowerShell error text; raw pgsodium lines on a wrong-key restore; `--profile tunnel` with an empty `TUNNEL_TOKEN` restarts in a loop (the runbook says to set the token first); one Realtime test is timing-sensitive against a self-hosted stack (the suite never runs against production); anonymous sign-in is unlimited without `Cf-Connecting-Ip`, which only loopback callers can omit.
