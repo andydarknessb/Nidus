@@ -70,19 +70,21 @@ function Invoke-SupabaseDb {
 }
 
 function Get-CaddyReason {
-    # Caddy's own reason for a failure, from its output: the message of its last error line (Caddy logs JSON lines), or
-    # the last non-empty line when the output is not JSON. Caddy's output carries no secret.
+    # Caddy's own reason for a failure, from its output. Caddy logs JSON lines: an error line gives its msg, and "msg: error"
+    # when it has an error field too. A line that is not JSON is taken as text. A bare JSON value (a number, a string) is
+    # not an object, so it is skipped. Caddy's output carries no secret.
     param([string[]]$Lines)
     $reason = ''
     foreach ($line in $Lines) {
         $text = ([string]$line).Trim()
         if (-not $text) { continue }
         $entry = $null
-        try { $entry = $text | ConvertFrom-Json } catch { $entry = $null }
-        if ($entry -is [pscustomobject]) {
-            if ($entry.level -eq 'error' -and $entry.msg) { $reason = [string]$entry.msg }
-        } else {
-            $reason = $text
+        $isJson = $true
+        try { $entry = $text | ConvertFrom-Json } catch { $isJson = $false }
+        if (-not $isJson) { $reason = $text; continue }
+        if ($entry -is [pscustomobject] -and $entry.level -eq 'error' -and $entry.msg) {
+            $reason = [string]$entry.msg
+            if ($entry.error) { $reason = "$($entry.msg): $($entry.error)" }
         }
     }
     if (-not $reason) { $reason = 'Caddy printed no reason' }
@@ -201,18 +203,19 @@ Invoke-Compose -Project $Project -EnvFile $EnvFile up --detach --wait
 Write-Step 'Checking deploy/Caddyfile with the running caddy, before any migration, copy or restart'
 # The file is copied into the container, so the check and the reload read the same bytes. A bad file stops the deploy here.
 $caddyfile = Join-Path $PSScriptRoot 'Caddyfile'
-try {
-    Invoke-Compose -Project $Project -EnvFile $EnvFile cp $caddyfile 'caddy:/tmp/Caddyfile'
-} catch {
-    throw 'Copying deploy/Caddyfile into the caddy container failed. Nothing else was changed, and the previous Caddy settings are still serving.'
+# The ending of every Caddy failure: Caddy may not be running at all, so the settings it keeps are not promised.
+$caddyNoChange = 'Nothing else was changed. If Caddy was running, it is still using its previous settings, so fix or revert deploy/Caddyfile before Caddy or the PC restarts, because a restart reads the file on disk.'
+$copy = Invoke-ComposeCapture -Project $Project -EnvFile $EnvFile cp $caddyfile 'caddy:/tmp/Caddyfile'
+if ($copy.Code -ne 0) {
+    throw "Copying deploy/Caddyfile into the caddy container failed: $(Get-CaddyReason -Lines $copy.Lines). $caddyNoChange"
 }
 $validate = Invoke-ComposeCapture -Project $Project -EnvFile $EnvFile exec -T caddy caddy validate --config /tmp/Caddyfile --adapter caddyfile
 if ($validate.Code -ne 0) {
-    throw "Caddy could not validate deploy/Caddyfile: $(Get-CaddyReason -Lines $validate.Lines). Nothing else was changed, and the previous Caddy settings are still serving."
+    throw "Caddy could not validate deploy/Caddyfile: $(Get-CaddyReason -Lines $validate.Lines). $caddyNoChange"
 }
 $reload = Invoke-ComposeCapture -Project $Project -EnvFile $EnvFile exec -T caddy caddy reload --config /tmp/Caddyfile --adapter caddyfile
 if ($reload.Code -ne 0) {
-    throw "Caddy could not load deploy/Caddyfile: $(Get-CaddyReason -Lines $reload.Lines). Nothing else was changed, and the previous Caddy settings are still serving."
+    throw "Caddy could not load deploy/Caddyfile: $(Get-CaddyReason -Lines $reload.Lines). $caddyNoChange"
 }
 Write-Host 'Caddy validated deploy/Caddyfile and reloaded it.'
 
@@ -223,7 +226,7 @@ if ($SkipMigrations) {
     $password = $values['POSTGRES_PASSWORD']
     $port = $values['DB_PORT']
     $plan = Invoke-SupabaseDb -Password $password -Port $port -Arguments @('--dry-run')
-    if ($plan.Code -ne 0) { throw "The migration check failed (exit code $($plan.Code)). Nothing was pushed or copied." }
+    if ($plan.Code -ne 0) { throw "The migration check failed (exit code $($plan.Code)). Nothing else was changed: nothing was pushed or copied. If deploy/Caddyfile changed, Caddy already has the new file." }
     $planText = $plan.Lines -join "`n"
     if ($planText -match 'Would push these migrations') {
         Write-Host ''
@@ -232,17 +235,17 @@ if ($SkipMigrations) {
         $pending | ForEach-Object { Write-Host $_ }
         $answer = Read-Host 'Push these to production? (y/n)'
         if ($answer -notmatch '^[yY]') {
-            throw 'Not pushed. Nothing was changed: the migrations are not on the database, and the site and functions are as they were.'
+            throw 'Not pushed. Nothing else was changed: the migrations are not on the database, and the site and functions are as they were. If deploy/Caddyfile changed, Caddy already has the new file.'
         }
         Write-Step 'Pushing the migrations'
         $push = Invoke-SupabaseDb -Password $password -Port $port -Arguments @('--yes')
         if ($push.Code -ne 0) {
-            throw "The migration push failed (exit code $($push.Code)). Earlier migrations in the batch may have been applied. Nothing was copied or restarted."
+            throw "The migration push failed (exit code $($push.Code)). Earlier migrations in the batch may have been applied. Nothing else was changed: the site and functions were not copied or restarted. If deploy/Caddyfile changed, Caddy already has the new file."
         }
     } elseif ($planText -match 'up to date') {
         Write-Host 'No migrations are pending.'
     } else {
-        throw 'The migration plan could not be read. Nothing was pushed or copied.'
+        throw 'The migration plan could not be read. Nothing else was changed: nothing was pushed or copied. If deploy/Caddyfile changed, Caddy already has the new file.'
     }
 }
 
@@ -252,18 +255,18 @@ Write-Step 'Mirroring the built app into deploy/volumes/site, in two passes'
 $live = Join-Path $volumes 'site'
 & robocopy (Join-Path $repo 'dist') $live /E /XF index.html sw.js /R:2 /W:1 /NP
 if ($LASTEXITCODE -ge 8) {
-    throw "robocopy could not copy the new files into $live (exit code $LASTEXITCODE). The site folder may be half-copied; running the deploy again repairs it. The migrations are already on the database. The functions were not copied and nothing was restarted."
+    throw "robocopy could not copy the new files into $live (exit code $LASTEXITCODE). The site folder may be half-copied; running the deploy again repairs it. The migrations are already on the database. The functions were not copied and nothing was restarted. If deploy/Caddyfile changed, Caddy already has the new file."
 }
 & robocopy (Join-Path $repo 'dist') $live /MIR /R:2 /W:1 /NP
 if ($LASTEXITCODE -ge 8) {
-    throw "robocopy could not finish mirroring the site into $live (exit code $LASTEXITCODE). The site folder may be half-copied; running the deploy again repairs it. The migrations are already on the database. The functions were not copied and nothing was restarted."
+    throw "robocopy could not finish mirroring the site into $live (exit code $LASTEXITCODE). The site folder may be half-copied; running the deploy again repairs it. The migrations are already on the database. The functions were not copied and nothing was restarted. If deploy/Caddyfile changed, Caddy already has the new file."
 }
 
 Write-Step 'Mirroring the functions into the runner, then installing the import map'
 # /XD main keeps the runner's own router; /XF keeps the merged map and stops per-function maps being copied.
 & robocopy $functionsSource $functionsTarget /MIR /XD main /XF deno.json deno.jsonc /R:2 /W:1 /NP
 if ($LASTEXITCODE -ge 8) {
-    throw "robocopy could not mirror supabase/functions (exit code $LASTEXITCODE). The functions folder may be half-copied; running the deploy again repairs it. The site and the migrations are already new. Nothing was restarted."
+    throw "robocopy could not mirror supabase/functions (exit code $LASTEXITCODE). The functions folder may be half-copied; running the deploy again repairs it. The site and the migrations are already new. Nothing else was changed: the functions were not restarted. If deploy/Caddyfile changed, Caddy already has the new file."
 }
 # A per-function deno.json copied by an earlier run would shadow the merged map. /XF keeps it from the purge, so remove it here.
 Get-ChildItem -LiteralPath $functionsTarget -Recurse -File -Filter 'deno.json' | Remove-Item -Force

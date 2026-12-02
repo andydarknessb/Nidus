@@ -14,26 +14,27 @@ const optional = new Set(['TUNNEL_TOKEN', 'ANTHROPIC_API_KEY']);
 let dir = '';
 let readScript = '';
 
-// A complete env file: every key of .env.example set to a placeholder, with POSTGRES_PASSWORD holding the raw value under
-// test. Extra lines are appended after the example's keys, and eol sets the line ending.
-function envText(raw: string, extra: string[] = [], eol = '\n'): string {
+// A complete env file: every key of .env.example set to a placeholder, with `key` holding the raw value under test.
+// Extra lines are appended after the example's keys, and eol sets the line ending.
+function envText(raw: string, extra: string[] = [], eol = '\n', key = 'POSTGRES_PASSWORD'): string {
   const lines = exampleLines.map((line) => {
     const match = /^([A-Z][A-Z0-9_]*)=/.exec(line);
     if (!match) return line;
     const name = match[1] ?? '';
-    if (name === 'POSTGRES_PASSWORD') return `POSTGRES_PASSWORD=${raw}`;
+    if (name === key) return `${key}=${raw}`;
     return optional.has(name) ? `${name}=` : `${name}=placeholder`;
   });
   return [...lines, ...extra].join(eol);
 }
 
-// Runs Read-DeployEnv on an env file with this text. The last output line is OK|<value> or REFUSED|<message>.
-function readText(text: string): string {
+// Runs Read-DeployEnv on an env file with this text, and prints the value of `key`. The last output line is OK|<value>
+// or REFUSED|<message>.
+function readText(text: string, key = 'POSTGRES_PASSWORD'): string {
   const path = join(dir, `env-${Math.random().toString(36).slice(2)}.env`);
   writeFileSync(path, text);
   const out = execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', readScript, '-Lib', join(deployDir, 'lib.ps1'), '-Path', path],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', readScript, '-Lib', join(deployDir, 'lib.ps1'), '-Path', path, '-Key', key],
     { encoding: 'utf8' },
   );
   return out.split(/\r?\n/).filter((line) => line.trim() !== '').pop() ?? '';
@@ -46,9 +47,9 @@ describe.skipIf(process.platform !== 'win32')("Read-DeployEnv: the scripts' read
     writeFileSync(
       readScript,
       [
-        'param([string]$Lib, [string]$Path)',
+        'param([string]$Lib, [string]$Path, [string]$Key)',
         '. $Lib',
-        "try { $v = Read-DeployEnv -Path $Path; Write-Output ('OK|' + $v['POSTGRES_PASSWORD']) }",
+        "try { $v = Read-DeployEnv -Path $Path; Write-Output ('OK|' + $v[$Key]) }",
         "catch { Write-Output ('REFUSED|' + $_.Exception.Message) }",
       ].join('\r\n'),
     );
@@ -58,7 +59,8 @@ describe.skipIf(process.platform !== 'win32')("Read-DeployEnv: the scripts' read
     rmSync(dir, { recursive: true, force: true });
   });
 
-  // Raw value as written in deploy/.env, and the value the scripts read, which compose reads the same.
+  // Raw value as written in deploy/.env, and the value the scripts read, which compose reads the same. These sit under
+  // JWT_SECRET, a key without the password rule: POSTGRES_PASSWORD must be letters and digits only.
   const accepted: [string, string][] = [
     ['plain', 'plain'],
     ["'single $ and # here'", 'single $ and # here'],
@@ -73,7 +75,7 @@ describe.skipIf(process.platform !== 'win32')("Read-DeployEnv: the scripts' read
     ['x"', 'x"'],
   ];
 
-  // Raw values compose reads differently, and the reason the rule gives.
+  // Raw values compose reads differently, and the reason the rule gives. POSTGRES_PASSWORD must also be letters and digits.
   const refused: [string, string][] = [
     ['X # rotated', 'has a # after whitespace outside quotes'],
     ['qa$tate', 'has a $ outside single quotes'],
@@ -86,10 +88,15 @@ describe.skipIf(process.platform !== 'win32')("Read-DeployEnv: the scripts' read
     ["'x\\'", 'ends with a backslash inside single quotes'],
     ['"x', 'starts with a quote it does not end with'],
     ["'x", 'starts with a quote it does not end with'],
+    ['p@ss', 'must be letters and digits only'],
   ];
 
   it.each(accepted)('reads %s as %s', (raw, expected) => {
-    expect(readText(envText(raw))).toBe(`OK|${expected}`);
+    expect(readText(envText(raw, [], '\n', 'JWT_SECRET'), 'JWT_SECRET')).toBe(`OK|${expected}`);
+  });
+
+  it('reads letters and digits as POSTGRES_PASSWORD', () => {
+    expect(readText(envText('a1B2c3'))).toBe('OK|a1B2c3');
   });
 
   it.each(refused)('refuses %s (%s), naming the key and not the value', (raw, reason) => {

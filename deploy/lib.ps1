@@ -15,8 +15,9 @@ function Resolve-DeployPath {
 
 function Read-DeployLines {
     # Every line of a .env file, read the way the scripts read it. A blank line or a comment is skipped. A KEY=value line
-    # is plain when it starts at column 0 with an upper-case key; any other line comes back with a problem, and its key
-    # when one can be read. Values are never printed.
+    # is plain when it starts at column 0 with a letter-led name: -match ignores case, and compose on Windows reads a
+    # name in any case the same way, so the scripts and the containers agree. Any other line comes back with a problem,
+    # and its key when one can be read. Values are never printed.
     param([string]$Path)
     $number = 0
     foreach ($line in [System.IO.File]::ReadAllLines((Resolve-DeployPath $Path))) {
@@ -111,9 +112,18 @@ function Read-DeployEnv {
         $numbers = @($group.Group | ForEach-Object { $_.Number }) -join ' and '
         $problems += "$($group.Name) (set twice, on lines $numbers)"
     }
+    $valueProblemKeys = @{}
     foreach ($entry in $plain) {
         $reason = Get-DeployValueProblem -Raw $entry.Raw
-        if ($reason) { $problems += "$($entry.Key) ($reason)" }
+        if ($reason) {
+            $problems += "$($entry.Key) ($reason)"
+            $valueProblemKeys[$entry.Key] = $true
+        }
+    }
+    # POSTGRES_PASSWORD goes inside database addresses, where @ / : # ? would break them, so it must be letters and digits only.
+    $password = $values['POSTGRES_PASSWORD']
+    if ($password -and -not $valueProblemKeys.ContainsKey('POSTGRES_PASSWORD') -and $password -notmatch '^[A-Za-z0-9]+$') {
+        $problems += 'POSTGRES_PASSWORD (must be letters and digits only)'
     }
     if ($problems.Count -gt 0) {
         throw ('deploy/.env is incomplete/unsafe: ' + (($problems | Sort-Object) -join ', '))
