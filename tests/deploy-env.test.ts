@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-// Read-DeployEnv (deploy/lib.ps1) run through Windows PowerShell on a temp env file: a value is accepted only when the
-// scripts and docker compose read it the same way. Skipped off Windows, where powershell.exe does not exist.
+// Read-DeployEnv (deploy/lib.ps1) run through Windows PowerShell on a temp env file. The tests check the scripts' reading of
+// each value they accept (the value compose reads too), and the refusal of each line or value compose reads differently.
+// Skipped off Windows, where powershell.exe does not exist.
 const deployDir = resolve('deploy');
 const exampleLines = readFileSync(join(deployDir, '.env.example'), 'utf8').split(/\r?\n/);
 const optional = new Set(['TUNNEL_TOKEN', 'ANTHROPIC_API_KEY']);
@@ -13,30 +14,32 @@ const optional = new Set(['TUNNEL_TOKEN', 'ANTHROPIC_API_KEY']);
 let dir = '';
 let readScript = '';
 
-// A complete env file: every key of .env.example set to a placeholder, with KEY holding the raw value under test.
-function envFileWith(key: string, raw: string): string {
+// A complete env file: every key of .env.example set to a placeholder, with POSTGRES_PASSWORD holding the raw value under
+// test. Extra lines are appended after the example's keys, and eol sets the line ending.
+function envText(raw: string, extra: string[] = [], eol = '\n'): string {
   const lines = exampleLines.map((line) => {
     const match = /^([A-Z][A-Z0-9_]*)=/.exec(line);
     if (!match) return line;
     const name = match[1] ?? '';
-    if (name === key) return `${key}=${raw}`;
+    if (name === 'POSTGRES_PASSWORD') return `POSTGRES_PASSWORD=${raw}`;
     return optional.has(name) ? `${name}=` : `${name}=placeholder`;
   });
-  const path = join(dir, `env-${lines.length}-${Math.random().toString(36).slice(2)}.env`);
-  writeFileSync(path, lines.join('\n'));
-  return path;
+  return [...lines, ...extra].join(eol);
 }
 
-function readValue(raw: string): string {
+// Runs Read-DeployEnv on an env file with this text. The last output line is OK|<value> or REFUSED|<message>.
+function readText(text: string): string {
+  const path = join(dir, `env-${Math.random().toString(36).slice(2)}.env`);
+  writeFileSync(path, text);
   const out = execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', readScript, '-Lib', join(deployDir, 'lib.ps1'), '-Path', envFileWith('POSTGRES_PASSWORD', raw)],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', readScript, '-Lib', join(deployDir, 'lib.ps1'), '-Path', path],
     { encoding: 'utf8' },
   );
   return out.split(/\r?\n/).filter((line) => line.trim() !== '').pop() ?? '';
 }
 
-describe.skipIf(process.platform !== 'win32')('Read-DeployEnv reads a value the way docker compose does', () => {
+describe.skipIf(process.platform !== 'win32')("Read-DeployEnv: the scripts' reading of accepted values, and refusal of what compose reads differently", () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'deploy-env-'));
     readScript = join(dir, 'read.ps1');
@@ -55,7 +58,7 @@ describe.skipIf(process.platform !== 'win32')('Read-DeployEnv reads a value the 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  // Raw value as written in deploy/.env, and the value the scripts and compose both read.
+  // Raw value as written in deploy/.env, and the value the scripts read, which compose reads the same.
   const accepted: [string, string][] = [
     ['plain', 'plain'],
     ["'single $ and # here'", 'single $ and # here'],
@@ -72,24 +75,46 @@ describe.skipIf(process.platform !== 'win32')('Read-DeployEnv reads a value the 
 
   // Raw values compose reads differently, and the reason the rule gives.
   const refused: [string, string][] = [
-    ['X # rotated', 'has a # after a space or tab outside quotes'],
+    ['X # rotated', 'has a # after whitespace outside quotes'],
     ['qa$tate', 'has a $ outside single quotes'],
-    ['"q" # note', 'has a # after a space or tab outside quotes'],
-    [' lead', 'starts or ends with a space or tab'],
-    ['trail ', 'starts or ends with a space or tab'],
+    ['"q" # note', 'has a # after whitespace outside quotes'],
+    [' lead', 'starts or ends with whitespace'],
+    ['trail ', 'starts or ends with whitespace'],
+    ['value\u00a0', 'starts or ends with whitespace'],
     ['"a\\b"', 'has a backslash or a double quote inside double quotes'],
     ["'a''b'", 'has a single quote inside single quotes'],
+    ["'x\\'", 'ends with a backslash inside single quotes'],
     ['"x', 'starts with a quote it does not end with'],
     ["'x", 'starts with a quote it does not end with'],
   ];
 
-  it.each(accepted)('accepts %s and reads it as %s', (raw, expected) => {
-    expect(readValue(raw)).toBe(`OK|${expected}`);
+  it.each(accepted)('reads %s as %s', (raw, expected) => {
+    expect(readText(envText(raw))).toBe(`OK|${expected}`);
   });
 
   it.each(refused)('refuses %s (%s), naming the key and not the value', (raw, reason) => {
-    const out = readValue(raw);
+    const out = readText(envText(raw));
     expect(out).toBe(`REFUSED|deploy/.env is incomplete/unsafe: POSTGRES_PASSWORD (${reason})`);
     expect(out).not.toContain(raw);
+  });
+
+  it('reads a CRLF file the same as an LF file', () => {
+    expect(readText(envText('plain', [], '\r\n'))).toBe('OK|plain');
+  });
+
+  it.each([
+    ['an indented KEY=value line', '  EXTRA_KEY=SECRETVALUE123'],
+    ['an export line', 'export EXTRA_KEY=SECRETVALUE123'],
+    ['a line with spaces around =', 'EXTRA_KEY = SECRETVALUE123'],
+  ])('refuses %s, naming its line and key and not the value', (_, line) => {
+    const out = readText(envText('plain', [line]));
+    expect(out).toMatch(/^REFUSED\|deploy\/\.env is incomplete\/unsafe: line \d+ EXTRA_KEY \(not a plain KEY=value line at column 0\)$/);
+    expect(out).not.toContain('SECRETVALUE123');
+  });
+
+  it('refuses a key set twice, naming both lines and not the value', () => {
+    const out = readText(envText('plain', ['POSTGRES_PASSWORD=SECRETVALUE123']));
+    expect(out).toMatch(/^REFUSED\|deploy\/\.env is incomplete\/unsafe: POSTGRES_PASSWORD \(set twice, on lines \d+ and \d+\)/);
+    expect(out).not.toContain('SECRETVALUE123');
   });
 });
