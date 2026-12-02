@@ -65,8 +65,8 @@ function Test-WebSocketOpens {
     # Opens a WebSocket on the base address (http becomes ws, https becomes wss). True when the connection opens.
     param([string]$Path)
     $uri = [Uri](($BaseUrl + $Path) -replace '^http', 'ws')
+    # .NET refuses a User-Agent header on ClientWebSocket, so this one request carries the framework's default.
     $socket = New-Object System.Net.WebSockets.ClientWebSocket
-    $socket.Options.SetRequestHeader('User-Agent', $script:UserAgent)
     $cancel = New-Object System.Threading.CancellationTokenSource -ArgumentList 15000
     try {
         $socket.ConnectAsync($uri, $cancel.Token).GetAwaiter().GetResult()
