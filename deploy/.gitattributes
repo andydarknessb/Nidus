@@ -1,0 +1,8 @@
+# Linux containers read these as scripts, templates or SQL: keep LF on Windows.
+*.sh text eol=lf
+*.sql text eol=lf
+*.exs text eol=lf
+*.ts text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Caddyfile text eol=lf
