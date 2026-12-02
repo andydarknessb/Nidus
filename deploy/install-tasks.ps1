@@ -21,6 +21,8 @@ if ($EnvFile) { $arguments += " -EnvFile `"$((Resolve-Path -LiteralPath $EnvFile
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $repo
 $trigger = New-ScheduledTaskTrigger -Daily -At '03:30'
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+# A run that starts before Docker Desktop is ready exits 1 and is tried again 10 minutes later, up to 3 times.
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10) -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Nidus: nightly database backup (deploy/backup.ps1).' -Force | Out-Null
 Write-Output "Registered '$TaskName': daily at 03:30 as $user, running powershell.exe $arguments"
