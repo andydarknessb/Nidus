@@ -10,11 +10,13 @@
 param(
     [Parameter(Mandatory = $true)][string]$File,
     [string]$Project = 'nidus-prod',
-    [string]$EnvFile = (Join-Path $PSScriptRoot '.env'),
+    [string]$EnvFile,
     [switch]$Drill
 )
 
 $ErrorActionPreference = 'Stop'
+# Set here, not as a parameter default: once a parameter is Mandatory, $PSScriptRoot is empty in a default (PowerShell 5.1).
+if (-not $EnvFile) { $EnvFile = Join-Path $PSScriptRoot '.env' }
 . (Join-Path $PSScriptRoot 'lib.ps1')
 
 $File = (Resolve-Path -LiteralPath $File).Path
