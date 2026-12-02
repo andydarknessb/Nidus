@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "supabase": "supabase",
+    "deploy:prod": "powershell -ExecutionPolicy Bypass -File deploy/deploy.ps1",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:reset": "supabase db reset",
