@@ -259,3 +259,11 @@ Opened only when Cory says the phones and Walls are on the new address.
 12. The restore drill brings up only the `db` service of the second project (`up -d --wait db`), so a restored copy can never sync a calendar or send a notification. `restore.ps1` and Task 4's drill must work with only `db` running.
 13. The tunnel is first started inside the cutover, after the migration report is clean. Before that the new address serves nothing, so nobody can sign in and create an empty Household ahead of the migration.
 14. A backup, the scheduled task and a saved copy of `deploy/.env` come before the hosted project is paused. Hosted and Netlify are deleted only after a restore drill date is written in `docs/production.md`.
+
+## Rulings after Task 1 (these override the tasks above where they differ)
+
+15. The repo's check is `corepack pnpm run ci`. Bare `pnpm ci` is pnpm's own clean install and tests nothing. Scripts call `corepack pnpm`, never bare `pnpm`.
+16. The direct database URL is `postgresql://postgres:<POSTGRES_PASSWORD>@127.0.0.1:<DB_PORT>/postgres?sslmode=disable`. Without `sslmode=disable` the CLI refuses the loopback database.
+17. The smoke check: `/auth/v1/health` is asked with the `apikey` header (the gateway requires it on `/auth/v1/`); the REST check is `GET /rest/v1/` with the `apikey` header (anon may not read `households`); and one more check, `GET /auth/v1/authorize?provider=google` with no `apikey` header and redirects not followed answers 302 or 303 with a `Location` on `accounts.google.com`, because a browser starting Google sign-in sends no header.
+18. `deploy.ps1` takes `-Project` and `-EnvFile` like the other scripts, and reads every port from the env file.
+19. `API_EXTERNAL_URL` is `<PUBLIC_URL>/auth/v1`, as upstream defines it. The gateway service is `api-gw`; `GATEWAY_INTERNAL_URL` is `http://api-gw:8000`.
