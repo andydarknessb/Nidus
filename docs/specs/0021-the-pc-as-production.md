@@ -63,7 +63,7 @@ Data lives in a named Docker volume. Ports published to the host bind to `127.0.
 
 ### One address
 
-`https://nidus.<domain>` is the only public hostname. The tunnel sends it to Caddy. Caddy sends `/auth/v1/*`, `/rest/v1/*`, `/realtime/v1/*`, `/functions/v1/*` and `/graphql/v1/*` to the Supabase gateway and serves everything else from the built app.
+`https://nidus.<domain>` is the only public hostname. The tunnel sends it to Caddy. Caddy sends `/auth/v1/*`, `/rest/v1/*`, `/realtime/v1/*` and `/functions/v1/*` to the Supabase gateway and serves everything else from the built app. The app never calls `/graphql/v1/`, so that prefix is not routed.
 
 Caddy carries what `netlify.toml` did: every unknown path serves `index.html`, `manifest.webmanifest` is `application/manifest+json`, and `/join/*` carries `Referrer-Policy: no-referrer`. `netlify.toml` is deleted at the end.
 
