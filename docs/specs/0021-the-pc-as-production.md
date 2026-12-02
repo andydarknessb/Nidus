@@ -32,7 +32,8 @@ Cory asked for this directly ("I want my pc as production") and did not give a r
 
 ## Constraints
 
-- The PC is the dev machine at `E:\nidus` (Windows 11 Home, Docker Desktop on WSL2). Docker Desktop has hung on it before; recovery is `wsl --shutdown`.
+- The PC is the dev machine (Windows 11 Home, Docker Desktop on WSL2). Docker Desktop has hung on it before; recovery is `wsl --shutdown`.
+- Development stays in `E:\nidus`. Production runs from its own clone at `E:\nidus-prod`, which stays on `master`: the running containers read tracked files straight from the folder they were started in, so a branch switch there would pull files from under the live app.
 - The hosted database is Postgres 17 (`supabase/config.toml` `major_version = 17`). The self-hosted database must be the same major version, or the restore is a downgrade.
 - Vault secrets (Google refresh tokens, iCloud feed links, the two cron URLs and their shared secrets) are encrypted with a key the hosted project does not hand out. A raw dump of `vault.secrets` will not decrypt on the PC.
 - The phone apps, their sign-ins and their push subscriptions belong to the Netlify address. A new address means each phone installs and signs in again, and each Wall pairs again.
