@@ -1,7 +1,8 @@
 # One site on port 80, behind the Cloudflare Tunnel (spec 0021). The tunnel terminates HTTPS.
 :80 {
-	# The API goes to the Supabase gateway, Envoy, whose compose service is api-gw. Studio is never routed here.
-	@api path /auth/v1/* /rest/v1/* /realtime/v1/* /functions/v1/* /graphql/v1/*
+	# The API goes to the Supabase gateway, Envoy, whose compose service is api-gw. Matched case-sensitively: Envoy's
+	# routes are case-sensitive and its catch-all is Studio, so /Auth/v1/x must not reach it. Studio is never routed here.
+	@api path_regexp api ^/(auth|rest|realtime|functions|graphql)/v1/
 	handle @api {
 		reverse_proxy api-gw:8000
 	}
@@ -9,10 +10,11 @@
 	# The built app: every unknown path is index.html (the single-page app), as netlify.toml did.
 	handle {
 		root * /srv/site
+		# Every response from the site is revalidated, except the hashed files under /assets/.
+		@revalidate not path_regexp ^/assets/
+		header @revalidate Cache-Control no-cache
 		header /manifest.webmanifest Content-Type application/manifest+json
 		header /join/* Referrer-Policy no-referrer
-		header /index.html Cache-Control no-cache
-		header /sw.js Cache-Control no-cache
 		try_files {path} /index.html
 		file_server
 	}
