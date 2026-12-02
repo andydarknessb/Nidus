@@ -14,15 +14,17 @@ $backup = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'backup.ps1')).Pat
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
-$arguments = "-ExecutionPolicy Bypass -File `"$backup`""
+# The retries are backup.ps1's own: Task Scheduler does not run again a task whose action exits 1, so no restart setting
+# would help. A run that starts before Docker Desktop is ready fails, waits 10 minutes, and is tried again, twice more.
+$arguments = "-ExecutionPolicy Bypass -File `"$backup`" -Retries 2 -RetryWaitSeconds 600"
 if ($Project) { $arguments += " -Project $Project" }
 if ($EnvFile) { $arguments += " -EnvFile `"$((Resolve-Path -LiteralPath $EnvFile).Path)`"" }
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $repo
 $trigger = New-ScheduledTaskTrigger -Daily -At '03:30'
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-# A run that starts before Docker Desktop is ready exits 1 and is tried again 10 minutes later, up to 3 times.
+# Three attempts and two 10-minute waits: about 20 minutes plus the attempts themselves. One hour leaves room for both.
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10) -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+    -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Nidus: nightly database backup (deploy/backup.ps1).' -Force | Out-Null
 Write-Output "Registered '$TaskName': daily at 03:30 as $user, running powershell.exe $arguments"
