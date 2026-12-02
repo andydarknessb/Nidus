@@ -12,7 +12,14 @@ function Get-DeployFileKeys {
     param([string]$Path)
     $result = @{}
     foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
-        if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') { $result[$Matches[1]] = $Matches[2] }
+        if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') {
+            $value = $Matches[2]
+            # One pair of matching surrounding quotes is stripped, so a quoted value reads as its content.
+            if ($value.Length -ge 2 -and (($value[0] -eq '"' -and $value[-1] -eq '"') -or ($value[0] -eq "'" -and $value[-1] -eq "'"))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            $result[$Matches[1]] = $value
+        }
     }
     return $result
 }
@@ -38,16 +45,29 @@ function Read-DeployEnv {
 }
 
 function Invoke-Compose {
-    # Runs docker compose for the production stack. Every unnamed argument goes to compose unchanged.
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [string]$Project = 'nidus-prod',
-        [string]$EnvFile = (Join-Path $script:DeployDir '.env'),
-        [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
-    )
+    # Runs docker compose for the production stack. No param block on purpose: an advanced function would take
+    # -v, -d, -e and -p as its own switches. Only -Project and -EnvFile are taken out, wherever they appear;
+    # every other argument reaches compose unchanged and in order.
+    $project = 'nidus-prod'
+    $envFile = Join-Path $script:DeployDir '.env'
+    $rest = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt $args.Count; $i++) {
+        $arg = [string]$args[$i]
+        if ($arg -ieq '-Project' -or $arg -ieq '-EnvFile') {
+            if ($i + 1 -ge $args.Count) { throw "$arg needs a value." }
+            if ($arg -ieq '-Project') { $project = [string]$args[$i + 1] } else { $envFile = [string]$args[$i + 1] }
+            $i++
+            continue
+        }
+        $rest.Add($arg)
+    }
+    # The subcommand only, for the error: arguments can carry a password, so they are never printed.
+    $subcommand = ''
+    foreach ($arg in $rest) { if (-not $arg.StartsWith('-')) { $subcommand = $arg; break } }
     $compose = Join-Path $script:DeployDir 'docker-compose.yml'
-    & docker compose -p $Project --env-file $EnvFile -f $compose @Rest
+    $composeArgs = @('compose', '-p', $project, '--env-file', $envFile, '-f', $compose) + $rest.ToArray()
+    & docker @composeArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "docker compose $($Rest -join ' ') failed with exit code $LASTEXITCODE"
+        throw "docker compose $subcommand failed with exit code $LASTEXITCODE"
     }
 }
