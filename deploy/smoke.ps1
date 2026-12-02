@@ -178,14 +178,22 @@ Test-Check 'POST /functions/v1/calendar-sync with no headers is the function ref
     $c.Status -eq 401 -and $c.Body -match '"error"\s*:\s*"not allowed"'
 }
 
-# The function router refuses a name starting with _ before it starts a worker (a worker for _shared answered 503).
+# The function router takes only a name of lower-case letters, digits and hyphens, and never main, before it starts a worker.
 Test-Check 'GET /functions/v1/_shared/x is 404' {
     (Invoke-Probe -Path '/functions/v1/_shared/x').Status -eq 404
 }
 
-# /graphql is not served: the app never calls it, so it is the app shell like any other unknown path.
-Test-Check 'GET /graphql/v1 answers the app index.html, not the gateway' {
-    $gq = Invoke-Probe -Path '/graphql/v1'
+Test-Check 'GET /functions/v1/MAIN/x is 404 (the router folder is not a function, whatever the case)' {
+    (Invoke-Probe -Path '/functions/v1/MAIN/x').Status -eq 404
+}
+
+Test-Check 'GET /functions/v1/main/x is 404 (the router folder is not a function)' {
+    (Invoke-Probe -Path '/functions/v1/main/x').Status -eq 404
+}
+
+# /graphql is not served: the app never calls it, so /graphql/v1/x is the app shell like any other unknown path.
+Test-Check 'GET /graphql/v1/x answers the app index.html, not the gateway' {
+    $gq = Invoke-Probe -Path '/graphql/v1/x'
     $gq.Status -eq 200 -and $gq.Body -eq $root.Body
 }
 

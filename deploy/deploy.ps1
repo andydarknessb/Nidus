@@ -1,7 +1,8 @@
-# Deploys Nidus to this PC (spec 0021). Checks the target, builds the app for the production address, brings the stack
-# up, pushes new migrations after a question, then copies the site and the functions, restarts the functions and runs
-# the smoke check. Migrations come before any copy: the site is served live, so a new app must never meet an old
-# database. Stops at the first failure. Run it with: pnpm deploy:prod [-AllowDirty] [-SkipMigrations]
+# Deploys Nidus to this PC (spec 0021). In order: checks the target and the source; reads deploy/.env; installs packages;
+# builds the app for the production address; starts the stack; checks deploy/Caddyfile with the running caddy (copied in,
+# validated, reloaded); checks and pushes migrations; mirrors the site, then the functions; restarts the functions; waits
+# for them; checks the served app; runs the smoke check. A bad Caddyfile stops the deploy before any migration, copy or
+# restart. Stops at the first failure. Run it with: pnpm deploy:prod [-AllowDirty] [-SkipMigrations]
 param(
     [string]$Project = 'nidus-prod',
     [string]$EnvFile = (Join-Path $PSScriptRoot '.env'),
@@ -66,6 +67,26 @@ function Invoke-SupabaseDb {
     $scrubbed = @($lines | ForEach-Object { $_ -replace [regex]::Escape($Password), '***' })
     $scrubbed | ForEach-Object { Write-Host $_ }
     return [pscustomobject]@{ Code = $code; Lines = $scrubbed }
+}
+
+function Get-CaddyReason {
+    # Caddy's own reason for a failure, from its output: the message of its last error line (Caddy logs JSON lines), or
+    # the last non-empty line when the output is not JSON. Caddy's output carries no secret.
+    param([string[]]$Lines)
+    $reason = ''
+    foreach ($line in $Lines) {
+        $text = ([string]$line).Trim()
+        if (-not $text) { continue }
+        $entry = $null
+        try { $entry = $text | ConvertFrom-Json } catch { $entry = $null }
+        if ($entry -is [pscustomobject]) {
+            if ($entry.level -eq 'error' -and $entry.msg) { $reason = [string]$entry.msg }
+        } else {
+            $reason = $text
+        }
+    }
+    if (-not $reason) { $reason = 'Caddy printed no reason' }
+    return $reason
 }
 
 # 1. The target. Production is the main checkout's own project; a linked worktree never deploys it.
@@ -177,6 +198,24 @@ if (@($assets | Select-String -SimpleMatch -Pattern $publicUrl -List).Count -eq 
 Write-Step 'Starting the stack, so the database is up for the migration check'
 Invoke-Compose -Project $Project -EnvFile $EnvFile up --detach --wait
 
+Write-Step 'Checking deploy/Caddyfile with the running caddy, before any migration, copy or restart'
+# The file is copied into the container, so the check and the reload read the same bytes. A bad file stops the deploy here.
+$caddyfile = Join-Path $PSScriptRoot 'Caddyfile'
+try {
+    Invoke-Compose -Project $Project -EnvFile $EnvFile cp $caddyfile 'caddy:/tmp/Caddyfile'
+} catch {
+    throw 'Copying deploy/Caddyfile into the caddy container failed. Nothing else was changed, and the previous Caddy settings are still serving.'
+}
+$validate = Invoke-ComposeCapture -Project $Project -EnvFile $EnvFile exec -T caddy caddy validate --config /tmp/Caddyfile --adapter caddyfile
+if ($validate.Code -ne 0) {
+    throw "Caddy could not validate deploy/Caddyfile: $(Get-CaddyReason -Lines $validate.Lines). Nothing else was changed, and the previous Caddy settings are still serving."
+}
+$reload = Invoke-ComposeCapture -Project $Project -EnvFile $EnvFile exec -T caddy caddy reload --config /tmp/Caddyfile --adapter caddyfile
+if ($reload.Code -ne 0) {
+    throw "Caddy could not load deploy/Caddyfile: $(Get-CaddyReason -Lines $reload.Lines). Nothing else was changed, and the previous Caddy settings are still serving."
+}
+Write-Host 'Caddy validated deploy/Caddyfile and reloaded it.'
+
 if ($SkipMigrations) {
     Write-Step 'Skipping migrations (-SkipMigrations)'
 } else {
@@ -236,33 +275,6 @@ Move-Item -LiteralPath $mapTemp -Destination (Join-Path $functionsTarget 'deno.j
 
 Write-Step 'Restarting the functions so they load the new copies'
 Invoke-Compose -Project $Project -EnvFile $EnvFile restart functions
-
-Write-Step 'Loading deploy/Caddyfile into the running caddy'
-# Caddy reads its file only when it starts or reloads. The container sees the file on disk through a bind mount, so a
-# reload is enough. If the container still sees different bytes after three reads, it is restarted instead.
-$caddyfile = Join-Path $PSScriptRoot 'Caddyfile'
-$diskText = ([IO.File]::ReadAllText($caddyfile) -replace "`r", '').TrimEnd()
-$seen = $false
-for ($attempt = 1; $attempt -le 3 -and -not $seen; $attempt++) {
-    try {
-        $lines = @(Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T caddy cat /etc/caddy/Caddyfile)
-        $seen = ((($lines -join "`n") -replace "`r", '').TrimEnd() -ceq $diskText)
-    } catch {
-        $seen = $false
-    }
-    if (-not $seen -and $attempt -lt 3) { Start-Sleep -Seconds 1 }
-}
-if ($seen) {
-    try {
-        Invoke-Compose -Project $Project -EnvFile $EnvFile exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile | Out-Null
-    } catch {
-        throw 'Caddy could not load deploy/Caddyfile: the reload failed, so the previous settings are still serving. The site and functions are already new. Fix deploy/Caddyfile and run the deploy again. Nothing else was restarted.'
-    }
-    Write-Host 'Caddy reloaded deploy/Caddyfile.'
-} else {
-    Write-Host 'The caddy container still sees a Caddyfile that differs from disk after three reads, so caddy is restarted.'
-    Invoke-Compose -Project $Project -EnvFile $EnvFile restart caddy
-}
 
 Write-Step 'Waiting for the functions to answer (up to 60 seconds)'
 $base = "http://127.0.0.1:$($values['APP_PORT'])"
