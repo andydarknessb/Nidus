@@ -7,11 +7,17 @@ $script:DeployDir = $PSScriptRoot
 # Keys that may be present but empty in deploy/.env.
 $script:OptionalDeployKeys = @('TUNNEL_TOKEN', 'ANTHROPIC_API_KEY')
 
+function Resolve-DeployPath {
+    # A relative path is taken from PowerShell's location, not the .NET process directory (which File APIs use).
+    param([string]$Path)
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 function Get-DeployFileKeys {
     # Names of the uncommented KEY= lines in a .env file, with their values. Values are never printed.
     param([string]$Path)
     $result = @{}
-    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+    foreach ($line in [System.IO.File]::ReadAllLines((Resolve-DeployPath $Path))) {
         if ($line -match '^([A-Z][A-Z0-9_]*)=(.*)$') {
             $value = $Matches[2]
             # One pair of matching surrounding quotes is stripped, so a quoted value reads as its content.
@@ -28,6 +34,7 @@ function Read-DeployEnv {
     # Returns deploy/.env as a hashtable. Throws, naming the keys (never their values), when a key
     # listed in .env.example is missing, or is empty and not one of the optional keys.
     param([string]$Path = (Join-Path $script:DeployDir '.env'))
+    $Path = Resolve-DeployPath $Path
     if (-not (Test-Path -LiteralPath $Path)) { throw "No $Path. Copy deploy/.env.example to deploy/.env and fill it in." }
     $example = Get-DeployFileKeys -Path (Join-Path $script:DeployDir '.env.example')
     $values = Get-DeployFileKeys -Path $Path
@@ -55,7 +62,7 @@ function Invoke-Compose {
         $arg = [string]$args[$i]
         if ($arg -ieq '-Project' -or $arg -ieq '-EnvFile') {
             if ($i + 1 -ge $args.Count) { throw "$arg needs a value." }
-            if ($arg -ieq '-Project') { $project = [string]$args[$i + 1] } else { $envFile = [string]$args[$i + 1] }
+            if ($arg -ieq '-Project') { $project = [string]$args[$i + 1] } else { $envFile = Resolve-DeployPath ([string]$args[$i + 1]) }
             $i++
             continue
         }
